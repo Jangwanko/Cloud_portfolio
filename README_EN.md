@@ -43,7 +43,7 @@ Two local drills exercised a PostgreSQL row lock and a Worker startup failure. T
 | --- | --- |
 | Single-node kind | Worker scaling, same-stream ordering and recovery from database and Worker faults. Node and availability-zone loss remain untested. |
 | Single OpenStack VM | Lightweight deployment rebuild, CPU resize and data preservation |
-| AWS | Migration design and static Terraform validation. No AWS stack has been deployed. |
+| AWS | Migration design and static Terraform validation. Terraform plan and apply were not run. No AWS stack has been deployed. |
 
 <details>
 <summary><b>Design contracts and known gaps</b></summary>
