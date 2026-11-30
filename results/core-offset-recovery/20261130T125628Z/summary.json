@@ -1,0 +1,203 @@
+{
+  "result": "INCOMPLETE",
+  "source": "f8e6b271e668b627ae9187d809a5359e843ec6c7",
+  "namespace": "release-lab-20261130t125628z",
+  "context": "kind-messaging-ha",
+  "image": "docker.io/library/messaging-portfolio@sha256:bc1d2280acb2dd1f6ebefe271252ba9186a6e4d7cd5060c7a186f95ed4d1118c",
+  "after_exit": {
+    "group": "message-worker",
+    "committed": null,
+    "events": {
+      "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9": {
+        "messages": [
+          [
+            1,
+            1,
+            1,
+            {
+              "sequence": 1
+            }
+          ]
+        ],
+        "statuses": [
+          {
+            "body": "{\"sequence\":1}",
+            "status": "persisted",
+            "payload": {
+              "sequence": 1
+            },
+            "room_id": 1,
+            "user_id": 1,
+            "actor_id": 1,
+            "category": null,
+            "metadata": {
+              "experiment": "transactional-outbox"
+            },
+            "room_seq": 1,
+            "created_at": "2026-11-30T12:57:31.288269+00:00",
+            "event_type": "lab.outbox",
+            "message_id": 1,
+            "payment_id": null,
+            "request_id": "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9",
+            "persisted_at": "2026-11-30T12:57:31.291385+00:00",
+            "schema_version": 2
+          }
+        ],
+        "outbox": [
+          [
+            1
+          ]
+        ]
+      },
+      "99a152f8-90b5-4c58-8d79-2d4d7bf79916": {
+        "messages": [],
+        "statuses": [],
+        "outbox": []
+      }
+    },
+    "trace": [
+      {
+        "phase": "crash",
+        "action": "delivery",
+        "topic": "message-ingress",
+        "partition": 1,
+        "offset": 0,
+        "request_id": "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9"
+      },
+      {
+        "phase": "crash",
+        "action": "before_offset_commit",
+        "topic": "message-ingress",
+        "partition": 1,
+        "offset": 0,
+        "request_id": "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9"
+      }
+    ]
+  },
+  "after_restart": {
+    "group": "message-worker",
+    "committed": 2,
+    "events": {
+      "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9": {
+        "messages": [
+          [
+            1,
+            1,
+            1,
+            {
+              "sequence": 1
+            }
+          ]
+        ],
+        "statuses": [
+          {
+            "body": "{\"sequence\":1}",
+            "status": "persisted",
+            "payload": {
+              "sequence": 1
+            },
+            "room_id": 1,
+            "user_id": 1,
+            "actor_id": 1,
+            "category": null,
+            "metadata": {
+              "experiment": "transactional-outbox"
+            },
+            "room_seq": 1,
+            "created_at": "2026-11-30T12:57:31.288269+00:00",
+            "event_type": "lab.outbox",
+            "message_id": 1,
+            "payment_id": null,
+            "request_id": "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9",
+            "persisted_at": "2026-11-30T12:57:41.328090+00:00",
+            "schema_version": 2
+          }
+        ],
+        "outbox": [
+          [
+            1
+          ]
+        ]
+      },
+      "99a152f8-90b5-4c58-8d79-2d4d7bf79916": {
+        "messages": [
+          [
+            2,
+            1,
+            2,
+            {
+              "sequence": 2
+            }
+          ]
+        ],
+        "statuses": [
+          {
+            "body": "{\"sequence\":2}",
+            "status": "persisted",
+            "payload": {
+              "sequence": 2
+            },
+            "room_id": 1,
+            "user_id": 1,
+            "actor_id": 1,
+            "category": null,
+            "metadata": {
+              "experiment": "transactional-outbox"
+            },
+            "room_seq": 2,
+            "created_at": "2026-11-30T12:57:41.345815+00:00",
+            "event_type": "lab.outbox",
+            "message_id": 2,
+            "payment_id": null,
+            "request_id": "99a152f8-90b5-4c58-8d79-2d4d7bf79916",
+            "persisted_at": "2026-11-30T12:57:41.348112+00:00",
+            "schema_version": 2
+          }
+        ],
+        "outbox": [
+          [
+            2
+          ]
+        ]
+      }
+    },
+    "trace": [
+      {
+        "phase": "crash",
+        "action": "delivery",
+        "topic": "message-ingress",
+        "partition": 1,
+        "offset": 0,
+        "request_id": "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9"
+      },
+      {
+        "phase": "crash",
+        "action": "before_offset_commit",
+        "topic": "message-ingress",
+        "partition": 1,
+        "offset": 0,
+        "request_id": "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9"
+      },
+      {
+        "phase": "restart",
+        "action": "delivery",
+        "topic": "message-ingress",
+        "partition": 1,
+        "offset": 0,
+        "request_id": "4a0edb74-0b34-4fe6-a4d1-f53c1f4830d9"
+      },
+      {
+        "phase": "restart",
+        "action": "delivery",
+        "topic": "message-ingress",
+        "partition": 1,
+        "offset": 1,
+        "request_id": "99a152f8-90b5-4c58-8d79-2d4d7bf79916"
+      }
+    ]
+  },
+  "cleanup": {
+    "complete": true,
+    "errors": []
+  }
+}

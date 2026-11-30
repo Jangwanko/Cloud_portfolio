@@ -1,0 +1,8 @@
+{
+  "requested_checks": "PASS",
+  "changed_status_fields": [
+    "persisted_at"
+  ],
+  "original_full_status_equality": "FAIL",
+  "source": "f8e6b271e668b627ae9187d809a5359e843ec6c7"
+}
