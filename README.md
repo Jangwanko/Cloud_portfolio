@@ -1,207 +1,49 @@
 # Kubernetes 기반 이벤트 처리 운영 플랫폼
 
-Kubernetes & GitOps Operations Platform for Event Processing
+PostgreSQL 쓰기가 멈추면 API도 요청을 거절해야 할까? 이 프로젝트에서는 요청 수락과 DB 저장을 분리했습니다. 이미 기동한 API는 이벤트를 Kafka에 기록한 뒤 `202 Accepted`를 반환합니다. Worker는 같은 스트림의 이벤트를 파티션에 기록된 순서대로 읽고, 정상 처리한 이벤트를 PostgreSQL에 저장한 뒤 Kafka offset을 커밋합니다.
 
-[한국어](README.md) | [English](README_EN.md)
+[한국어](README.md) · [English](README_EN.md) · [공개 경량 데모](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs)
 
-Kafka 기반 비동기 이벤트 처리 시스템을 Kubernetes에서 운영하며 **consumer lag 기반 확장, 장애 재현, 복구 검증**을 직접 실험한 Cloud·DevOps 포트폴리오입니다. 수집된 운영 증거로 장애 원인을 조사하는 AI Agent도 구현했습니다.
+공개 데모에서는 이벤트 수락과 저장을 살펴볼 수 있습니다. 장애 조사 화면은 로컬 실험 기록을 재생합니다. [배포 환경과 관측 시점](docs/DEPLOYMENT_STATUS.md)
 
-[Public Demo](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs) · [Architecture](docs/ARCHITECTURE.md) · [Test Results](docs/TEST_RESULTS.md)
+## Worker를 늘리면 밀린 이벤트가 얼마나 빨리 처리될까?
 
-**Core Stack:** Kubernetes · Kafka · PostgreSQL · KEDA · Prometheus · Grafana · Argo CD · GitHub Actions · Terraform (AWS migration blueprint)
+Worker가 DB 응답을 기다리는 동안에는 CPU 사용률이 낮아도 이벤트가 밀릴 수 있습니다. API에는 CPU 기반 HPA를 적용하고, Worker에는 Kafka consumer lag를 기준으로 동작하는 KEDA를 적용했습니다. 로컬 환경에서 64개 스트림에 부하를 주고 두 구성을 각각 3회 비교했습니다.
 
-## 30초 요약
+| 측정값 | Worker 2개 고정 | KEDA 2~4개 | 변화 |
+| --- | ---: | ---: | ---: |
+| 평균 backlog 해소 시간 | 222.49초 | 194.05초 | 12.78% 감소 |
+| backlog 처리율 | 121.42건/초 | 137.67건/초 | 13.38% 증가 |
 
-| 운영 문제 | 선택 | 검증 결과 |
-| --- | --- | --- |
-| Worker backlog 증가 | `message-worker` consumer lag 기반 KEDA | Worker `2→4`, drain `12.78%` 감소 |
-| 확장 효과와 API 지연의 trade-off | 고정 Worker 2개와 KEDA 2~4개 각 3회 비교 | backlog 처리율 `13.38%` 증가, API p95 `6.49%` 증가 |
-| PostgreSQL runtime 장애 | API 수락과 Worker persistence를 Kafka로 분리 | 복구 후 core·notification lag `0/0` |
-| 같은 stream 순서 보장 | `stream_id` partition과 DB commit 이후 offset commit | ordering `100/100`, missing·duplicate `0` |
+밀린 이벤트를 평균 28.44초 빨리 처리했지만 API 응답 시간 p95는 6.49% 늘었습니다. 이 실험에서 확장의 이득은 backlog가 쌓인 뒤의 복구 시간에 있었습니다. [실험 조건과 결과](docs/TEST_RESULTS.md)
 
-## 아키텍처
+## DB 장애 중에도 요청을 받는 구조
 
-핵심 처리 경로는 `API → Kafka → Worker → PostgreSQL`입니다. Notification과 DLQ는 core persistence 경로에서 분리합니다.
+`API → Kafka → Worker → Pgpool → PostgreSQL`
 
-```mermaid
-flowchart LR
-    Client --> Ingress --> API[API<br/>CPU HPA]
-    API --> Kafka[(Kafka<br/>8 partitions)]
-    Kafka --> Worker[Worker<br/>lag KEDA]
-    Worker --> Pgpool --> PostgreSQL[(PostgreSQL)]
-    PostgreSQL --> OutboxPublisher[Outbox publisher]
-    OutboxPublisher --> NotificationTopic[(Notification Kafka)] --> NotificationWorker[Notification Worker]
-    NotificationWorker --> PostgreSQL
-    Kafka --> DLQ[DLQ / Replay]
+- **수락 시점** — Kafka 기록이 성공하면 API가 응답합니다. DB가 중단된 동안에는 최종 저장과 상태 조회가 지연될 수 있습니다. 새 API Pod는 DB 스키마 초기화를 마쳐야 요청을 받습니다.
+- **저장 시점** — Worker는 이벤트, 요청 상태, 알림 발행 예정 기록(outbox)을 한 트랜잭션에 저장합니다. 같은 `stream_id`를 Kafka key로 사용합니다. 같은 스트림의 순서 실험에서 100건을 점검했고 누락·중복은 0건이었습니다.
+- **복구 경계** — DB commit 직후, offset commit 직전 Worker가 종료되면 같은 기록을 다시 읽을 수 있습니다. 이 시점의 강제 종료와 consumer 재할당은 후속 검증 항목입니다.
 
-    Prometheus -. metrics .-> API
-    Prometheus -. metrics .-> Kafka
-    Prometheus -. metrics .-> Worker
-    Prometheus --> Grafana
-    KEDA -. consumer lag .-> Kafka
-    KEDA --> Worker
-```
+[전체 아키텍처와 알림 경로](docs/ARCHITECTURE.md) · [Redis에서 Kafka로 전환한 이유](docs/PROJECT_EVOLUTION.md) · [배포 순서와 GitOps](docs/GITOPS.md)
 
-Worker는 event·request status·notification outbox를 같은 PostgreSQL transaction에 기록합니다. Publisher가 pending intent를 Kafka에 발행하며, ACK 뒤 완료 표시 전 crash는 재발행될 수 있습니다. Notification Worker는 DB attempt의 중복을 억제합니다. 이 그림은 현재 source 구조이며 public demo runtime의 배포 상태를 뜻하지 않습니다.
+## Argo CD가 DB namespace를 삭제한 사고
 
-세부 구조: [Architecture](docs/ARCHITECTURE.md) · [GitOps](docs/GITOPS.md) · [Observability](docs/OBSERVABILITY.md)
+Argo CD의 prune으로 namespace와 그 안의 PostgreSQL·Pgpool·PVC가 삭제됐고 기존 데이터를 잃었습니다. DB 스택을 재설치한 뒤 동기 복제 상태를 복구하고 namespace에 `Prune=false`를 적용했습니다. 이후 복원 리허설에서 확인한 것은 **재설치 후 새로 만든 백업의 복원**입니다. 호스트 자체를 잃었을 때 외부 백업으로 복구하는 실험은 남아 있습니다. [사고 경위와 후속 조치](docs/PROJECT_EVOLUTION.md)
 
-## 핵심 운영 판단
+## OpenStack에서 재구축과 사양 변경 검증
 
-### API와 Worker를 다른 신호로 확장
+Terraform으로 리소스 11개를 삭제한 뒤 빈 상태에서 경량 서비스를 다시 구축했습니다. 기존 VM을 2 vCPU에서 3 vCPU로 변경하는 동안 서비스가 재시작됐습니다. 복구 후 변경 전 request ID로 이벤트 내용을 대조하고, 새 요청의 수락·저장·조회와 최종 Terraform plan의 변경 사항 0건을 확인했습니다. [OpenStack 실행 기록](https://github.com/Jangwanko/Cloud_portfolio/blob/641c8afed62f80b097dd64d29ad30005745cc8c1/infra/terraform/envs/openstack-demo-lite/VALIDATION.md)
 
-- API는 Kafka append까지의 동기 수락 경로이므로 CPU HPA를 사용합니다.
-- Worker는 DB·lock·commit을 기다려 CPU가 낮아도 backlog가 증가할 수 있어 consumer lag를 사용합니다.
-- KEDA 효과는 API request 수보다 peak lag, backlog 처리율, drain time으로 평가하고 API p95 변화도 함께 기록합니다.
+## 장애 조사와 검증 범위
 
-### 순서와 offset 안전성
+로컬에서 PostgreSQL 행 잠금과 Worker 기동 실패를 각각 재현했습니다. Ops Agent는 잠금 대기 관계와 기동 오류 로그를 근거로 원인 후보를 제시했습니다. 장애 조건을 해제한 뒤 코드로 각각 21/21건과 20/20건의 저장을 확인했습니다. 두 사례 모두 모델은 복구 제안을 보류했습니다. [11월 3일 장애 조사 기록](https://github.com/Jangwanko/Cloud_portfolio/blob/641c8afed62f80b097dd64d29ad30005745cc8c1/docs/OPS_AGENT_EVALUATION.md) · [개발 과정과 Codex의 역할](docs/AI_ENGINEERING_WORKFLOW.md)
 
-- `stream_id`를 Kafka key로 사용해 같은 stream을 같은 partition에 배치합니다.
-- Worker는 record 처리와 PostgreSQL commit이 끝난 뒤 offset을 명시적으로 commit합니다.
-- 처리 실패 시 해당 record로 seek-back하고 같은 partition의 후속 처리를 보류합니다.
-
-### GitOps release ordering
-
-- migration → Worker → API 순서로 배포해 schema와 consumer 호환 경계를 보호합니다.
-- CI는 테스트·render·정적 검증 뒤 commit SHA image를 게시하고 overlay tag를 갱신합니다.
-- Argo revision, desired image, Pod runtime imageID를 함께 확인해 source와 runtime을 연결합니다.
-
-## 대표 장애 재현
-
-2026-08-23 `local-ha` 환경에서 KEDA·Worker 설정을 바꾸지 않고 64개 stream에 `75→330→75 records/s` 부하를 가해 Worker backlog 장애를 재현했습니다.
-
-| 단계 | 결과 |
+| 환경 | 확인한 범위 |
 | --- | --- |
-| 부하 증가 | `75 → 330 records/s` |
-| Backlog | peak lag `20,574` |
-| Scale-out | Worker `2 → 4` |
-| 복구 부하 | `330 → 75 records/s` |
-| 결과 | lag 회복, `ACTIVE → RECOVERING → RECOVERED` |
-| 요청 실패 | HTTP failure `0`, dropped iteration `0` |
-
-[전체 incident evidence](docs/OPS_AGENT.md)
-
-## Ops Agent — Evidence-grounded Incident Diagnosis
-
-규칙 기반 로직이 장애를 감지하면 AI Agent가 미리 수집한 운영 증거에서 원인 후보와 근거를 조사합니다. 조사는 허용된 증거 안에서 진행하며, 출력은 validator로 검증합니다.
-
-```mermaid
-flowchart LR
-    Signals[Operational Signals] --> Evidence[Frozen Evidence Bundle]
-    Evidence --> Detection[Deterministic Detection]
-    Detection -->|PRESENT| Diagnosis[Bounded LLM Diagnosis]
-    Diagnosis --> Validation[Deterministic Validation]
-    Validation --> Incident[Incident Record]
-```
-
-- 장애 가설별 지지·반박 근거와 추가 확인이 필요한 정보 분류
-- 존재하지 않는 evidence ID와 권한 밖의 복구 판단은 validator에서 거부
-- 장애·복구 판정과 runtime 변경 권한은 규칙 기반 로직에 유지
-
-Public Demo는 검증된 과거 incident를 재생합니다. Scenario Lab은 통제된 관측에 따라 Agent의 다음 조사 선택이 달라지는지 검증합니다.
-
-[Ops Agent 상세 설계 및 검증](docs/OPS_AGENT.md)
-
-## AI 개발 방식 — Codex Harness
-
-프로젝트 invariant와 task별 context routing을 `AGENTS.md`에 고정하고, 사람은 범위·설계·완료 기준을 정하며 Codex는 구현과 검증을 수행합니다. 완료 여부는 test/evidence Gate로 확인하고 실패한 Gate·로그·위반 계약을 다음 수정에 사용합니다. 이는 제품 기능인 Ops Agent와 구분되는 개발 작업 체계입니다.
-
-검증 결과는 실행 시점·소스 커밋·종료 코드·로그와 함께 보존합니다. 기본 smoke 검증은 기존 데이터를 유지하며, 초기화와 장애 주입은 명시한 격리 환경에서 실행합니다.
-
-문서 정합성·runtime 검증·검증 자동화의 유지보수 사례를 기록했습니다. 생산성·정확도·비용 개선은 아직 비교 측정하지 않았습니다. [작업 규칙과 설계 이유](docs/AI_ENGINEERING_WORKFLOW.md) · [실제 작업·검증 기록](docs/HARNESS_WORK_LOG.md)
-
-## 이 프로젝트에서 보여주는 역량
-
-- **Cloud / Infrastructure:** stateful workload·persistent storage 구성, PostgreSQL 복제·복구 검증, AWS 이전 blueprint
-- **DevOps / Platform:** CI 검증과 SHA image 게시, GitOps 배포 순서, workload별 확장 정책
-- **Reliability / Operations:** 지표 기반 병목 분석, 장애 주입과 처리·복구 검증, Agent 조사 권한 통제
-
-## 검증 범위
-
-- single-node kind 환경이므로 node·AZ failure-domain HA는 검증하지 않았습니다.
-- Worker crash·consumer rebalance 직후 offset recovery는 추가 장애 주입 대상입니다.
-- AWS 구성은 Terraform migration blueprint이며 실제 AWS stack을 배포하지 않았습니다.
-
-[배포 상태와 공개 데모의 검증 범위](docs/DEPLOYMENT_STATUS.md) · [전체 개선 우선순위](docs/IMPROVEMENT_ROADMAP.md)
-
-## 프로젝트 발전 과정
-
-| 단계 | 주요 변화와 검증 |
-| --- | --- |
-| A | API의 DB 직접 저장 → Redis queue-first 전환, PostgreSQL·Redis 주 노드 삭제와 페일오버 실험 |
-| B | 인증·TLS·백업·GitOps 보강, Redis 병목 튜닝과 queue-depth KEDA 적용 |
-| C | Kafka append-first 전환, partition ordering·inline retry·consumer lag 기반 확장 |
-| D | DB 장애 중 ordering 검증, event/status transaction 통합, notification Worker 분리 |
-| E | Generic v2와 migration → 신규 Worker → API 배포 경계, record별 offset commit 보강 |
-| F | Namespace prune으로 데이터 손실, 재설치 후 새 백업의 복원 검증과 동기 복제 복구 보강 |
-| G | Cache 경로 제거, notification batch와 fixed/KEDA 반복 비교로 drain·API 지연의 trade-off 확인 |
-| H | 운영 증거 수집·규칙 판정·제한된 LLM 조사·복구 lifecycle, 공개 recorded replay |
-| I | 격리 배포 실패 실험, 로컬 백업·복원 리허설, Transactional Outbox 후보 검증 |
-
-[전체 발전사: 문제 → 선택 → 검증과 근거](docs/PROJECT_EVOLUTION.md) · [날짜별 패치노트](docs/PATCH_NOTES.md)
-
-<details>
-<summary><b>상세 검증 결과</b></summary>
-
-| Experiment | Result |
-| --- | ---: |
-| KEDA scale-out | core Worker `2 → 4` |
-| Backlog throughput | `121.42 → 137.67 events/s` |
-| Backlog drain | `222.49 → 194.05초` (`12.78%` 감소) |
-| Same-stream ordering | `100/100`, missing `0`, duplicate `0` |
-| Kafka intake | stable baseline `31,676`, error `0.00%`, p95 `80.65ms` |
-| DB outage recovery | final core·notification consumer lag `0/0` |
-| PostgreSQL recovery | `3/3 ready`, sync/quorum standby `2` |
-| Verified incident | `DETECTED → ACTIVE → RECOVERING → RECOVERED → CLOSED` |
-
-수치는 서로 다른 실험 조건을 섞지 않습니다. Redis queue-first 결과, historical Kafka baseline, current v2 candidate는 [검증 결과](docs/TEST_RESULTS.md)에서 조건과 함께 분리해 기록합니다.
-
-</details>
-
-<details>
-<summary><b>추가 트러블슈팅 사례</b></summary>
-
-- GitOps namespace prune로 PostgreSQL·Pgpool·PVC가 삭제된 뒤 DB stack과 sync guardrail을 복구하고 Namespace `Prune=false`를 적용했습니다.
-- DB 장애 중 API 6개 Pod의 retry·warning 폭증을 exponential backoff와 log rate limit으로 줄였습니다.
-- API Pod별 cache와 snapshot topic이 scale-out 때 DB·memory 경합을 만들어 제거하고 PostgreSQL read model로 단일화했습니다.
-- notification batch와 DB roundtrip 축소 뒤 KEDA drain 개선과 API p95 증가를 함께 기록했습니다.
-
-</details>
-
-<details>
-<summary><b>AWS Migration Blueprint — 설계 및 정적 검증</b></summary>
-
-| Local design | AWS target |
-| --- | --- |
-| kind | EKS managed node group |
-| GHCR SHA image | ECR immutable image |
-| ingress-nginx | ALB Controller |
-| Kafka StatefulSet | MSK |
-| PostgreSQL·Pgpool | RDS Multi-AZ / Aurora PostgreSQL |
-| Kubernetes Secret | Secrets Manager + ESO/CSI |
-| backup PVC | RDS backup·PITR + S3 logical copy |
-
-Terraform은 EKS·ECR·MSK·RDS·ACM·Route 53·Secrets Manager skeleton을 제공하며 `fmt`, offline `init`, `validate`를 통과했습니다. 현재 AWS에 배포된 Terraform stack은 없습니다. AWS credential과 비용이 필요한 `plan` / `apply`는 실행하지 않았습니다.
-
-[AWS IaC Plan](docs/AWS_IAC_PLAN.md)
-
-</details>
-
-<details>
-<summary><b>주요 workload 구성</b></summary>
-
-| Workload | Full profile | 책임 |
-| --- | ---: | --- |
-| API | `6→8` | Kafka append, PostgreSQL read, CPU HPA |
-| core Worker | `2→4` | persistence, retry, DLQ, lag KEDA |
-| Outbox publisher | `1` | durable intent의 Kafka 발행·재시도 |
-| notification Worker | `1→2` | notification attempt 기록 |
-| Kafka | `3` | 8 partitions, RF `3`, `min.insync.replicas=2` |
-| PostgreSQL | `3` | durable source of truth, sync standby |
-| Pgpool | `2` | writable primary routing |
-| Prometheus·Grafana | 각 `1` | metrics, alert, dashboard |
-
-</details>
+| 단일 노드 kind | Worker 확장, 처리 순서, DB·Worker 장애 후 복구. 노드·AZ 장애는 미검증 |
+| OpenStack 단일 VM | 경량 환경 재구축, CPU 변경, 데이터 보존 |
+| AWS | 마이그레이션 설계와 Terraform 정적 검증. AWS `plan` / `apply`는 실행하지 않았으며 현재 AWS에 배포된 Terraform stack은 없습니다. |
 
 <details>
 <summary><b>설계 계약과 알려진 제약</b></summary>
@@ -237,17 +79,6 @@ API가 schema startup을 완료한 뒤 발생한 PostgreSQL runtime outage에서
 | backup이 같은 host/PVC에 존재 | object storage copy와 cluster-loss restore |
 
 exactly-once, global ordering, production-grade HA, autonomous remediation을 주장하지 않습니다.
-
-</details>
-
-<details>
-<summary><b>Ops Agent 구현 경계와 recorded replay</b></summary>
-
-Runtime data path와 운영 판단 path는 분리되어 있습니다. Diagnosis Agent는 cluster를 새로 조회하지 않고 이미 고정된 Evidence Bundle에서 허용된 evidence를 선택·정규화합니다. LLM은 deterministic `PRESENT`를 입력으로 받으며 incident 발생, recovery, runtime 변경을 결정할 수 없습니다.
-
-Public Demo의 Investigation은 실제 incident의 sanitized static artifact를 재생합니다. OpenAI API를 다시 호출하지 않으며 현재 demo-lite 상태와 recorded `local-ha` incident를 구분합니다.
-
-[Ops Agent](docs/OPS_AGENT.md) · [Evidence Guide](results/README.md)
 
 </details>
 
