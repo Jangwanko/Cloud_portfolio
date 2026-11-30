@@ -204,17 +204,26 @@ def upsert_request_status(cur, request_id: str, payload: dict) -> dict:
         VALUES (%s, %s, %s::jsonb)
         ON CONFLICT (request_id) DO UPDATE SET
             user_id = EXCLUDED.user_id,
-            status_json = EXCLUDED.status_json,
+            status_json = CASE
+                WHEN request_statuses.status_json->>'status' = 'persisted'
+                 AND EXCLUDED.status_json->>'status' = 'persisted'
+                 AND request_statuses.status_json->>'message_id' = EXCLUDED.status_json->>'message_id'
+                 AND request_statuses.status_json->>'persisted_at' IS NOT NULL
+                THEN EXCLUDED.status_json || jsonb_build_object(
+                    'persisted_at', request_statuses.status_json->'persisted_at')
+                ELSE EXCLUDED.status_json
+            END,
             updated_at = NOW()
         WHERE request_statuses.user_id IS NULL
            OR request_statuses.user_id = EXCLUDED.user_id
-        RETURNING user_id
+        RETURNING status_json
         """,
         (request_id, owner_id, json.dumps(status, allow_nan=False)),
     )
-    if cur.fetchone() is None:
+    row = cur.fetchone()
+    if row is None:
         raise RequestStatusOwnerConflict("Request status owner conflict")
-    return status
+    return row["status_json"]
 
 
 def store_request_status(request_id: str, payload: dict) -> dict:

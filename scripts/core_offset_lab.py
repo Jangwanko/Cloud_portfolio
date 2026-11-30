@@ -41,7 +41,8 @@ def verify(before, after):
     final_status, = new['statuses']
     changed = sorted(k for k in first_status.keys() | final_status.keys()
                      if first_status.get(k) != final_status.get(k))
-    assert set(changed) <= {'persisted_at'}
+    assert first_status['persisted_at'] and final_status['persisted_at'] == first_status['persisted_at']
+    assert not changed
     assert not any(before['events'][b].values())
     for seq,rid in enumerate((a,b),1):
         event = after['events'][rid]
@@ -55,7 +56,8 @@ def verify(before, after):
 
 
 report = dict(result='INCOMPLETE', source=lab.command(['git','rev-parse','HEAD']).strip(),
-              namespace=lab.namespace, context=context, image=image)
+              namespace=lab.namespace, context=context, image=image,
+              state_store_blob=lab.command(['git','hash-object','portfolio/state_store.py']).strip())
 try:
     lab.bootstrap()
     lab.successful_sync('0.1.0')

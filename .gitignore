@@ -39,6 +39,11 @@ htmlcov/
 logs/
 # Keep the canonical latest evidence and its provenance guide in Git.
 results/*
+!results/core-offset-recovery/
+results/core-offset-recovery/*
+!results/core-offset-recovery/20261130T130559Z/
+results/core-offset-recovery/20261130T130559Z/*
+!results/core-offset-recovery/20261130T130559Z/summary.json
 !results/README.md
 !results/kafka-performance/
 results/kafka-performance/*

@@ -325,7 +325,7 @@ class TestKafkaIntakeBoundary:
                         "room_seq": 1,
                         "created_at": CreatedAt(),
                     },
-                    {"user_id": 3},
+                    {"status_json": {"request_id": "req-1", "user_id": 3, "status": "persisted"}},
                 ]
 
             def execute(self, sql, params=None):

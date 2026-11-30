@@ -190,7 +190,7 @@ class EventRequestStatusResponse(BaseModel):
     event_id: int | None = None
     stream_seq: int | None = None
     created_at: str | None = None
-    persisted_at: str | None = None
+    persisted_at: str | None = Field(None, description="Time recorded in the first persisted status transaction for this event.")
     failed_reason: str | None = None
     retry_count: int | None = None
     next_retry_at: str | None = None
@@ -211,7 +211,7 @@ class GenericEventRequestStatusResponse(BaseModel):
     event_id: int | None = None
     stream_seq: int | None = None
     created_at: str | None = None
-    persisted_at: str | None = None
+    persisted_at: str | None = Field(None, description="Time recorded in the first persisted status transaction for this event.")
     failed_reason: str | None = None
     retry_count: int | None = None
     next_retry_at: str | None = None

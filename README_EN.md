@@ -23,7 +23,7 @@ The backlog cleared 28.44 seconds sooner on average. API p95 latency rose by 6.4
 
 - **Acceptance.** The API responds after Kafka acknowledges the append. Final persistence may be delayed and status reads can fail while the database is down. New API Pods need the database to complete schema startup.
 - **Persistence.** The Worker writes the event, request status and notification outbox entry in one transaction. Events with the same `stream_id` use the same Kafka key. The same-stream ordering experiment checked 100 events, with none missing or duplicated.
-- **Recovery boundary.** A Worker that exits after committing the database transaction but before committing its offset can receive the same record again. A crash and consumer reassignment at this boundary remain to be tested.
+- **Recovery boundary.** We stopped the Worker just after A’s database commit and before its Kafka offset commit. Restarting one Worker in the same consumer group redelivered A at the same partition and offset. A retained its original `persisted_at`. A and B were stored in order, with one event, one status row and one outbox row per request. [Experiment results](docs/TEST_RESULTS.md#core-offset-recovery)
 
 [Full architecture and notification path](docs/ARCHITECTURE.md) · [Why the project moved from Redis to Kafka](docs/PROJECT_EVOLUTION.md) · [GitOps release ordering](docs/GITOPS.md)
 
@@ -71,7 +71,7 @@ Kafka intake can continue during a PostgreSQL runtime outage only after the API 
 | --- | --- |
 | Transactional outbox: isolated failure validation, image publication and local-ha runtime smoke verified | public demo rollout, load validation and completed-row retention policy |
 | Brief status `404` after `202` | accepted-state contract or read model |
-| Worker crash and consumer rebalance before offset commit | failure-injection test |
+| Single-Worker restart verified. Recovery during partition reassignment across Workers remains untested. | Inject a failure during partition reassignment |
 | Both migration Job and API startup run Alembic | single Kubernetes migration owner |
 | Worker probes check the metrics TCP endpoint | consumer health endpoint |
 | Expired degraded grace does not change HTTP behavior | remove grace or implement an expiry action |

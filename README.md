@@ -23,7 +23,7 @@ Worker가 DB 응답을 기다리는 동안에는 CPU 사용률이 낮아도 이�
 
 - **수락 시점** — Kafka 기록이 성공하면 API가 응답합니다. DB가 중단된 동안에는 최종 저장과 상태 조회가 지연될 수 있습니다. 새 API Pod는 DB 스키마 초기화를 마쳐야 요청을 받습니다.
 - **저장 시점** — Worker는 이벤트, 요청 상태, 알림 발행 예정 기록(outbox)을 한 트랜잭션에 저장합니다. 같은 `stream_id`를 Kafka key로 사용합니다. 같은 스트림의 순서 실험에서 100건을 점검했고 누락·중복은 0건이었습니다.
-- **복구 경계** — DB commit 직후, offset commit 직전 Worker가 종료되면 같은 기록을 다시 읽을 수 있습니다. 이 시점의 강제 종료와 consumer 재할당은 후속 검증 항목입니다.
+- **복구 경계** — A의 DB commit 직후, Kafka offset commit 전에 Worker를 종료했습니다. 같은 consumer group에서 Worker 한 개를 재시작하자 A가 동일한 파티션·offset으로 재전달됐습니다. 최초 `persisted_at`이 보존됐고, A와 B는 순서대로 저장됐으며 요청별 event·status·outbox는 각각 1행이었습니다. [실험 기록](docs/TEST_RESULTS.md#core-offset-recovery)
 
 [전체 아키텍처와 알림 경로](docs/ARCHITECTURE.md) · [Redis에서 Kafka로 전환한 이유](docs/PROJECT_EVOLUTION.md) · [배포 순서와 GitOps](docs/GITOPS.md)
 
@@ -72,7 +72,7 @@ API가 schema startup을 완료한 뒤 발생한 PostgreSQL runtime outage에서
 | --- | --- |
 | Outbox 격리 장애 검증·이미지 게시·local-ha 기본 runtime 검증 완료 | public demo rollout·부하 검증과 완료 row 보관 정책 |
 | `202` 직후 짧은 status `404` 가능 | accepted-state 계약 또는 read model |
-| record commit 직전 Worker crash·rebalance 미검증 | kill/restart/rebalance 장애 주입 |
+| 단일 Worker 재시작 검증 완료. 다중 Worker 간 파티션 재할당 중 복구는 미검증 | 파티션 재할당 중 장애 주입 |
 | migration Job과 API startup이 모두 Alembic 실행 | Kubernetes migration owner를 Job으로 단일화 |
 | Worker probe가 metrics TCP 생존만 확인 | consumer 처리 상태용 health endpoint |
 | degraded grace 만료가 HTTP 동작을 바꾸지 않음 | grace 제거 또는 만료 행동 구현 |

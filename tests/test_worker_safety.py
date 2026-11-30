@@ -2080,7 +2080,7 @@ def test_request_status_upsert_adopts_only_null_or_same_owner(
 
         def fetchone(self):
             if existing_owner is None or existing_owner == 3:
-                return {"user_id": 3}
+                return {"status_json": json.loads(self.params[2])}
             return None
 
     cursor = FakeCursor()
@@ -2100,7 +2100,7 @@ def test_request_status_upsert_adopts_only_null_or_same_owner(
 
     assert "WHERE request_statuses.user_id IS NULL" in cursor.sql
     assert "request_statuses.user_id = EXCLUDED.user_id" in cursor.sql
-    assert "RETURNING user_id" in cursor.sql
+    assert "RETURNING status_json" in cursor.sql
     assert cursor.params[:2] == ("req-owner", 3)
 
 

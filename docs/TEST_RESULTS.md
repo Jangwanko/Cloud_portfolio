@@ -6,6 +6,21 @@ Ops Agent의 기능별 검증·실험 한계·판정 결함 수정 결과는 [�
 
 이 문서는 현재 검증 상태와 역사적 측정 원본을 분리합니다. 최신 actual incident lifecycle E2E는 `2026-08-23`, recovery calibration은 `2026-08-17`, no-backlog live reference는 `2026-08-12`, public demo-lite endpoint 확인은 `2026-09-14`입니다. [현재 배포 관측](DEPLOYMENT_STATUS.md)에서 접근 범위를 구분합니다. 판정 기준은 [SERVICE_REQUIREMENTS.md](SERVICE_REQUIREMENTS.md), 전체 점검 순서는 [SERVICE_PROCESS_CHECKLIST.md](SERVICE_PROCESS_CHECKLIST.md)를 사용합니다.
 
+## Core offset recovery
+
+2026-11-30 격리 kind 환경에서 실제 Kafka와 PostgreSQL을 사용했다. 같은 stream에 A와 B를 넣고, A의 DB transaction 완료 후 Kafka offset commit 함수에 진입할 때 core Worker 프로세스를 종료했다. 같은 group으로 Worker 한 개를 재시작했다.
+
+| 관측 | 최초 실행 | 수정본 재실행 |
+| --- | --- | --- |
+| 종료 직후 | A의 event·persisted status·outbox 각 1행, B 각 0행. group offset 없음 | 동일 |
+| 재시작 후 전달 | `message-ingress` 파티션 1에서 A offset 0 재전달, B offset 1 전달 | 동일 |
+| 복구 완료 | DB sequence 1→2, 요청별 세 종류 각 1행, group offset 2 | 동일 |
+| A의 status JSON | `persisted_at`만 약 10초 뒤로 바뀌어 전체 동일성 검사 실패 | 최초 값 `2026-11-30T13:07:03.819707+00:00` 보존, 전체 JSON 동일 |
+
+API의 `persisted_at`은 persisted status를 저장하는 transaction 안에서 기록한다. Worker의 지연 히스토그램은 처리 시도마다 DB commit 반환 직후에 읽은 시각을 사용한다. 이 실험이 검증한 범위는 단일 Worker 프로세스 재시작이며, 다중 Worker 사이의 partition 재할당은 미검증이다.
+
+[최초 원본](../results/core-offset-recovery/20261130T125628Z/summary.json) · [최초 판정](../results/core-offset-recovery/20261130T125628Z/assessment.json) · [수정본 원본](../results/core-offset-recovery/20261130T130559Z/summary.json)
+
 ## Terraform 실환경 검증 — OpenStack, 2026-09-25
 
 OpenStack에서 Terraform으로 VM·네트워크 등 11개 리소스를 생성·삭제하고,
