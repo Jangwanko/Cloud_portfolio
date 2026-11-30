@@ -43,7 +43,7 @@ Terraform으로 리소스 11개를 삭제한 뒤 빈 상태에서 경량 서비�
 | --- | --- |
 | 단일 노드 kind | Worker 확장, 처리 순서, DB·Worker 장애 후 복구. 노드·AZ 장애는 미검증 |
 | OpenStack 단일 VM | 경량 환경 재구축, CPU 변경, 데이터 보존 |
-| AWS | 마이그레이션 설계와 Terraform 정적 검증. 실제 배포는 미실행 |
+| AWS | 마이그레이션 설계와 Terraform 정적 검증. AWS `plan` / `apply`는 실행하지 않았습니다 |
 
 <details>
 <summary><b>설계 계약과 알려진 제약</b></summary>
