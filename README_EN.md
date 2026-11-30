@@ -23,9 +23,9 @@ We changed the status update to preserve the first timestamp when the same event
 
 ## How much faster can more Workers clear a backlog?
 
-A Worker waiting on the database can use little CPU even as events accumulate. The API uses a CPU-based HPA, while KEDA scales Workers using Kafka consumer lag. The local comparison used 64 streams and three runs per configuration.
+A Worker waiting on the database can use little CPU even as events accumulate. The API uses a CPU-based HPA, while KEDA scales Workers using Kafka consumer lag. With 64 streams, we ran each configuration three times. The fixed configuration used two core Workers. In the KEDA configuration, core Workers scaled from two to four and notification Workers from one to two.
 
-| Measurement | 2 fixed Workers | KEDA, 2–4 Workers | Change |
+| Measurement | Fixed configuration | KEDA configuration | Change |
 | --- | ---: | ---: | ---: |
 | Mean backlog drain time | 222.49 s | 194.05 s | 12.78% shorter |
 | Backlog throughput | 121.42 events/s | 137.67 events/s | 13.38% higher |

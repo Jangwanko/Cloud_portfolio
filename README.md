@@ -23,9 +23,9 @@ Kafka와 PostgreSQL을 띄운 격리 환경에서 첫 이벤트 A를 DB에 저�
 
 ## Worker를 늘리면 밀린 이벤트가 얼마나 빨리 처리될까?
 
-Worker가 DB 응답을 기다리는 동안에는 CPU 사용률이 낮아도 이벤트가 밀릴 수 있습니다. API에는 CPU 기반 HPA를 적용하고, Worker에는 Kafka consumer lag를 기준으로 동작하는 KEDA를 적용했습니다. 로컬 환경에서 64개 스트림에 부하를 주고 두 구성을 각각 3회 비교했습니다.
+Worker가 DB 응답을 기다리는 동안에는 CPU 사용률이 낮아도 이벤트가 밀릴 수 있습니다. API에는 CPU 기반 HPA를 적용하고, Worker에는 Kafka consumer lag를 기준으로 동작하는 KEDA를 적용했습니다. 로컬 환경에서 64개 스트림에 부하를 주고 두 구성을 각각 3회 비교했습니다. 고정 구성에서는 core Worker를 2개로 유지했습니다. KEDA 구성에서는 core Worker가 2개에서 4개로, notification Worker가 1개에서 2개로 늘어났습니다.
 
-| 측정값 | Worker 2개 고정 | KEDA 2~4개 | 변화 |
+| 측정값 | 고정 구성 | KEDA 구성 | 변화 |
 | --- | ---: | ---: | ---: |
 | 평균 backlog 해소 시간 | 222.49초 | 194.05초 | 12.78% 감소 |
 | backlog 처리율 | 121.42건/초 | 137.67건/초 | 13.38% 증가 |
