@@ -1,191 +1,49 @@
 # Kubernetes Event Processing Operations Platform
 
-[Korean](README.md) | [English](README_EN.md)
+Can the API keep accepting events when PostgreSQL stops accepting writes? Once the API has completed startup, it returns `202 Accepted` after Kafka acknowledges the event. The Worker reads events in partition order and commits the Kafka offset after a successful database write.
 
-A hands-on Kubernetes operations project for **Cloud / DevOps / SRE / Platform Engineering**, built around a Kafka event workload. It validates **lag-based scaling, data preservation, failure recovery and GitOps delivery**, with an Ops Agent assisting investigation from operational evidence and runbooks.
+[Korean](README.md) · [English](README_EN.md) · [Public demo](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs)
 
-[Public Demo](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs) · [Architecture](docs/ARCHITECTURE.md) · [Test Results](docs/TEST_RESULTS.md)
+The lightweight demo shows event intake and persistence. Its incident investigation screen replays a recorded local experiment. [Deployment observations](docs/DEPLOYMENT_STATUS.md)
 
-**Core Stack:** Kubernetes · Kafka · PostgreSQL · KEDA · Prometheus · Grafana · Argo CD · GitHub Actions · Terraform · OpenStack
+## How much faster can more Workers clear a backlog?
 
-## What I validated
+A Worker waiting on the database can use little CPU even as events accumulate. The API uses a CPU-based HPA, while KEDA scales Workers using Kafka consumer lag. The local comparison used 64 streams and three runs per configuration.
 
-| Operational problem | Decision | Measured result |
-| --- | --- | --- |
-| Worker backlog grows while CPU stays low | Scale from `message-worker` consumer lag | Worker `2→4`; drain time decreased `12.78%` |
-| Scaling gains and API latency trade-off | Compare 2 fixed Workers with KEDA scaling from 2 to 4, three runs each | Backlog throughput increased `13.38%`; API p95 increased `6.49%` |
-| PostgreSQL runtime outage | Separate API acceptance from Worker persistence with Kafka | Core and notification lag returned to `0/0` after recovery |
-| Same-stream ordering | Partition by `stream_id` and commit offsets after database commit | Ordering `100/100`, missing and duplicate `0` |
-| Infrastructure rebuild and resize | Apply Terraform on OpenStack | Rebuilt 11 resources; resized CPU 2→3 with data preserved; final plan showed no changes |
-| Evidence-based incident investigation | Approved local PG lock and Worker startup drills | 2026-11-03: PG `21/21`, Worker `20/20` persisted and settings restored; four Luna calls |
+| Measurement | 2 fixed Workers | KEDA, 2–4 Workers | Change |
+| --- | ---: | ---: | ---: |
+| Mean backlog drain time | 222.49 s | 194.05 s | 12.78% shorter |
+| Backlog throughput | 121.42 events/s | 137.67 events/s | 13.38% higher |
 
-## Architecture
+The backlog cleared 28.44 seconds sooner on average. API p95 latency rose by 6.49% in the same comparison. Scaling helped the system catch up after a burst, with a measurable cost to request latency. [Experiment conditions and results](docs/TEST_RESULTS.md)
 
-The core processing path is `API -> Kafka -> Worker -> PostgreSQL`. Notification and DLQ processing remain separate from core persistence.
+## Accepting requests during a database outage
 
-```mermaid
-flowchart LR
-    Client --> Ingress --> API[API<br/>CPU HPA]
-    API --> Kafka[(Kafka<br/>8 partitions)]
-    Kafka --> Worker[Worker<br/>lag KEDA]
-    Worker --> Pgpool --> PostgreSQL[(PostgreSQL)]
-    PostgreSQL --> OutboxPublisher[Outbox publisher]
-    OutboxPublisher --> NotificationTopic[(Notification Kafka)] --> NotificationWorker[Notification Worker]
-    NotificationWorker --> PostgreSQL
-    Kafka --> DLQ[DLQ / Replay]
+`API → Kafka → Worker → Pgpool → PostgreSQL`
 
-    Prometheus -. metrics .-> API
-    Prometheus -. metrics .-> Kafka
-    Prometheus -. metrics .-> Worker
-    Prometheus --> Grafana
-    KEDA -. consumer lag .-> Kafka
-    KEDA --> Worker
-```
+- **Acceptance.** The API responds after Kafka acknowledges the append. Final persistence may be delayed and status reads can fail while the database is down. New API Pods need the database to complete schema startup.
+- **Persistence.** The Worker writes the event, request status and notification outbox entry in one transaction. Events with the same `stream_id` use the same Kafka key. The same-stream ordering experiment checked 100 events, with none missing or duplicated.
+- **Recovery boundary.** A Worker that exits after committing the database transaction but before committing its offset can receive the same record again. A crash and consumer reassignment at this boundary remain to be tested.
 
-The Worker commits the event, request status and notification outbox in one PostgreSQL transaction. The publisher sends pending intent to Kafka; a crash after ACK but before marking completion may republish it. The notification Worker deduplicates database attempts. This diagram describes source behavior; public runtime rollout requires separate evidence.
+[Full architecture and notification path](docs/ARCHITECTURE.md) · [Why the project moved from Redis to Kafka](docs/PROJECT_EVOLUTION.md) · [GitOps release ordering](docs/GITOPS.md)
 
-## Key engineering decisions
+## When Argo CD pruned the database namespace
 
-### From Redis queue-first to a Kafka event stream
+Pruning the namespace removed PostgreSQL, Pgpool and their persistent volume claims. The existing data was lost. After reinstalling the database stack and restoring synchronous replication, the namespace was protected with `Prune=false`. A later restore drill recovered a **new backup taken after reinstallation**. Recovery from external storage after losing the host remains untested. [Incident history](docs/PROJECT_EVOLUTION.md)
 
-The initial queue-first design preserved requests during database outages. Kafka partitions and offsets made same-stream ordering, retry boundaries and consumer progress explicit, and the scaling signal moved from Redis queue depth to Kafka consumer lag. Historical Redis and Kafka measurements use different conditions and are not a controlled migration performance comparison. [Evolution and evidence](docs/PROJECT_EVOLUTION.md) · [Kafka experiments](docs/KAFKA_EXPERIMENT.md)
+## Rebuilding and resizing on OpenStack
 
-### Different scaling signals for API and Worker
+Terraform removed and recreated 11 resources to rebuild the lightweight service from an empty state. Resizing the existing VM from 2 to 3 vCPUs restarted the service. After recovery, the original request ID returned the same event data, a new request was accepted, stored and retrieved, and the final Terraform plan showed zero changes. [OpenStack validation record](infra/terraform/envs/openstack-demo-lite/VALIDATION.md)
 
-- The API uses a CPU HPA because its synchronous path ends after a Kafka append.
-- The Worker can wait on database connections, locks, and commits while CPU remains low.
-- KEDA therefore uses consumer lag, and its effect is measured through peak lag, throughput, and drain time.
+## Incident investigation and validation scope
 
-### Ordering and offset safety
+Two local drills exercised a PostgreSQL row lock and a Worker startup failure. The Ops Agent cited the blocking session in the first case and the startup error log in the second. After rollback, code verified that 21/21 and 20/20 events had been persisted, respectively. The model withheld recovery proposals in both cases. [November 3 incident evaluation](docs/OPS_AGENT_EVALUATION.md) · [Development workflow and Codex's role](docs/AI_ENGINEERING_WORKFLOW.md)
 
-- `stream_id` is the Kafka key and defines the ordering boundary.
-- The Worker explicitly commits each offset after PostgreSQL commit.
-- A failed record is retried from the same offset, and later records in that partition are held back.
-
-### GitOps delivery
-
-- Deploying migration -> Worker -> API in order protects schema and consumer compatibility.
-- CI runs tests, rendering, and static checks before publishing an immutable commit-SHA image.
-- Argo revision, desired image, Pod image, and imageID connect source to the running workload.
-
-### Infrastructure automation and observability
-
-GitHub Actions validates tests, non-root container execution, Kubernetes rendering and Terraform. Argo CD reconciles the selected Git revision. Live OpenStack Terraform evidence covers an 11-resource rebuild and a VM resize from 2 to 3 vCPU with data preserved and a final no-change plan. AWS remains a separate migration blueprint.
-
-Prometheus and Grafana expose Kafka append, consumer lag, Worker persistence and database state. API acceptance is tracked separately from durable storage, and current lag from historical peaks. [GitOps](docs/GITOPS.md) · [Terraform validation](infra/terraform/envs/openstack-demo-lite/VALIDATION.md) · [Observability](docs/OBSERVABILITY.md)
-
-## Verified incident
-
-On 2026-08-23, an actual `local-ha` run applied `75→330→75 records/s` across 64 streams without changing the existing Worker or KEDA policy.
-
-| Stage | Recorded result |
+| Environment | Verified scope |
 | --- | --- |
-| Pressure load | `75 → 330 records/s` |
-| Backlog | peak lag `20,574` |
-| Scale-out | Worker `2 → 4` |
-| Recovery load | `330 → 75 records/s` |
-| Result | lag recovered; `ACTIVE → RECOVERING → RECOVERED` |
-| Request failures | HTTP failures `0`, dropped iterations `0` |
-
-[Full incident evidence](docs/OPS_AGENT.md)
-
-## Ops Agent: Evidence-grounded Incident Diagnosis
-
-The Ops Agent connects fixed observations, runbook retrieval and Luna investigation to support platform operations. Code owns observed state and recovery verification; the model proposes causes, counter-evidence, next checks and operator-reviewed recovery suggestions. The model has no cluster write access.
-
-```mermaid
-flowchart LR
-    Signals[Operational Signals] --> Evidence[Frozen Evidence Bundle]
-    Evidence --> Detection[Code-owned Observations]
-    Evidence --> Runbooks[Runbook Search]
-    Detection --> Diagnosis[Bounded Luna Investigation]
-    Runbooks --> Diagnosis
-    Diagnosis --> Review[Operator Review]
-    Detection --> Recovery[Code Recovery Verification]
-    Review --> Incident[Incident Record]
-    Recovery --> Incident
-```
-
-On 2026-11-03, two controlled drills reused the existing fault runners on `kind-messaging-ha`. After rollback, Luna received only saved baseline/during-fault evidence. Injection truth, future observations and recovery results were withheld.
-
-| Drill | Luna's evidence-based finding | Code-verified recovery |
-| --- | --- | --- |
-| PostgreSQL row lock | Observed waiter/blocker supported a DB-lock candidate | `21/21` persisted, lock released, lag `0` |
-| Worker startup failure | `No module named worker.consumer` identified a startup failure | `20/20` persisted, Worker `2/2`, API ready |
-
-Four calls ran without automatic retries. Kubernetes settings and Argo policy were restored, and incident storage/search was verified. Both fault responses abstained from recovery actions; general diagnostic accuracy and operator time savings remain unproven. The Public Demo replays historical records. [MVP evidence and limits](docs/OPS_AGENT_EVALUATION.md) · [Summary](results/ops-agent/diagnosis/mvp-20261103-summary.json) · [Design](docs/OPS_AGENT.md)
-
-## AI development workflow — Codex Harness
-
-Project invariants and task-specific context routing are defined in `AGENTS.md`. The human defines scope, design boundaries and acceptance criteria; Codex implements changes and runs evidence gates. Failed gates, logs and violated contracts guide the next iteration. This development workflow is separate from the product's Ops Agent.
-
-Validation records preserve execution timestamps, source commits, exit codes and logs. Routine smoke checks preserve existing data; resets and fault injection require an explicitly selected isolated environment.
-
-Maintenance cases cover document consistency, runtime validation and validation automation. Productivity, accuracy and cost improvements have not been comparatively measured. [Workflow and rationale](docs/AI_ENGINEERING_WORKFLOW.md) · [Maintenance work log and evidence](docs/HARNESS_WORK_LOG.md)
-
-## Skills demonstrated
-
-- **Cloud / Infrastructure:** stateful workloads and persistent storage, PostgreSQL replication and recovery validation, live Terraform lifecycle and resize validation on OpenStack
-- **DevOps / Platform:** CI gates and SHA images, GitOps release ordering, workload-specific autoscaling
-- **Reliability / Operations:** metric-based bottleneck analysis, failure and recovery validation, bounded agent investigation
-
-## Validation scope
-
-- The single-node kind environment does not validate node or availability-zone failure-domain HA.
-- Offset recovery immediately after Worker crash or consumer rebalance remains a planned failure-injection test.
-- The AWS configuration is a Terraform migration blueprint; no AWS stack has been deployed.
-
-[Deployment status and public demo scope](docs/DEPLOYMENT_STATUS.md) · [Full improvement roadmap](docs/IMPROVEMENT_ROADMAP.md)
-
-## Project evolution
-
-[Project evolution: from failover experiments to the current platform](docs/PROJECT_EVOLUTION.md) — A chronological account of design decisions and validation evidence (in Korean).
-
-<details>
-<summary><b>Detailed validation results</b></summary>
-
-| Experiment | Result |
-| --- | ---: |
-| Stable Kafka intake baseline | `31,676` requests, `0.00%` errors, p95 `80.65ms` |
-| Same-stream ordering | `100/100`, missing `0`, duplicate `0` |
-| Core Worker scaling | `2 → 4` |
-| Backlog throughput | `121.42 → 137.67 events/s` |
-| Backlog drain | `222.49 → 194.05s` |
-| PostgreSQL recovery | `3/3 ready`, sync/quorum standbys `2` |
-| Verified incident lifecycle | `DETECTED → ACTIVE → RECOVERING → RECOVERED → CLOSED` |
-
-Results from Redis, historical Kafka baselines, and current v2 candidates remain separated by experiment conditions in [Test Results](docs/TEST_RESULTS.md).
-
-</details>
-
-<details>
-<summary><b>Terraform validation on OpenStack</b></summary>
-
-Validated: 2026-09-25
-
-Provisioned 11 resources, destroyed them, verified empty state, and rebuilt the
-core demo-lite service with a single runner invocation. Then resized the same VM
-from 2 to 3 vCPU while retaining 4 GiB RAM, 40 GiB disk, VM identity and floating IP.
-
-The pre-resize event remained readable with identical type, payload and metadata.
-A new post-resize event passed HTTP 202 → persisted → read-back verification.
-The final Terraform plan reported no changes. Services restarted and recovered;
-this is not a zero-downtime or HA claim. The existing OpenStack control plane was
-retained. This lab does not install the full monitoring/GitOps/autoscaling stack.
-
-[Configuration](infra/terraform/envs/openstack-demo-lite/README.md) ·
-[Validation record](infra/terraform/envs/openstack-demo-lite/VALIDATION.md)
-
-</details>
-
-<details>
-<summary><b>AWS migration blueprint</b></summary>
-
-The Terraform source maps the validated local responsibilities to EKS, ECR, MSK, RDS/Aurora PostgreSQL, ALB, ACM, Route 53, and Secrets Manager. It passes `fmt`, offline `init`, and `validate`.
-
-No AWS `plan`, `apply`, or deployed stack is claimed. See [AWS IaC Plan](docs/AWS_IAC_PLAN.md).
-
-</details>
+| Single-node kind | Worker scaling, same-stream ordering and recovery from database and Worker faults. Node and availability-zone loss remain untested. |
+| Single OpenStack VM | Lightweight deployment rebuild, CPU resize and data preservation |
+| AWS | Migration design and static Terraform validation. Terraform plan and apply were not run. No AWS stack has been deployed. |
 
 <details>
 <summary><b>Design contracts and known gaps</b></summary>
@@ -220,17 +78,6 @@ Kafka intake can continue during a PostgreSQL runtime outage only after the API 
 | Backup remains on the same host/PVC | object-storage copy and cluster-loss restore |
 
 Exactly-once processing, global ordering, production-grade HA, and autonomous remediation are not claimed.
-
-</details>
-
-<details>
-<summary><b>Ops Agent implementation boundaries and recorded replay</b></summary>
-
-The runtime data path and the operations decision path are separate. Diagnosis tools do not query the live system again; they select and normalize evidence from already frozen Evidence Bundles. The LLM receives a deterministic `PRESENT` condition and cannot declare an incident, verify recovery, remediate, or change runtime state.
-
-The public Investigation UI replays a sanitized static artifact from the actual incident. It does not call the OpenAI API and separates the recorded `local-ha` incident from the current low-resource demo runtime.
-
-[Ops Agent](docs/OPS_AGENT.md) · [Evidence Guide](results/README.md)
 
 </details>
 

@@ -53,80 +53,20 @@ class TestOperationalDocumentation:
         for document in (readme, architecture, reliability, repository_structure, test_results):
             assert "SERVICE_REQUIREMENTS.md" in document
 
-        assert "Kafka 기반 비동기 이벤트 처리 시스템" in readme
-        assert "A hands-on Kubernetes operations project" in readme_en
-        assert "## 30초 요약" in readme
-        assert "AWS Migration Blueprint — 설계 및 정적 검증" in readme
-        assert "## 검증 범위" in readme
         assert "서비스 문제" in architecture
         assert "서비스 기준" in architecture
 
     def test_readme_is_interview_friendly_about_boundary_and_tradeoffs(self):
-        readme = read_text("README.md")
-
-        for token in (
-            "## 30초 요약",
-            "## 아키텍처",
-            "## 핵심 운영 판단",
-            "## 대표 장애 재현",
-            "## Ops Agent — Evidence-grounded Incident Diagnosis",
-            "## 이 프로젝트에서 보여주는 역량",
-            "## 검증 범위",
-            "상세 검증 결과",
-            "추가 트러블슈팅 사례",
-            "AWS Migration Blueprint — 설계 및 정적 검증",
-            "주요 workload 구성",
-            "설계 계약과 알려진 제약",
-            "Ops Agent 구현 경계와 recorded replay",
-            "p95 `80.65ms`",
-            "API → Kafka → Worker → PostgreSQL",
-            "Public Demo",
-            "Terraform · OpenStack",
-            "Kafka ingress append 성공",
-            "schema startup을 완료한 뒤",
-            "Worker probe",
-            "이미 고정된 Evidence Bundle",
-            "Outbox 격리 장애 검증·이미지 게시·local-ha 기본 runtime 검증 완료",
-            "Worker crash·rebalance",
-        ):
-            assert token in readme
-
-        summary_index = readme.index("## 30초 요약")
-        architecture_index = readme.index("## 아키텍처")
-        decisions_index = readme.index("## 핵심 운영 판단")
-        incident_index = readme.index("## 대표 장애 재현")
-        agent_index = readme.index("## Ops Agent — Evidence-grounded Incident Diagnosis")
-        skills_index = readme.index("## 이 프로젝트에서 보여주는 역량")
-        scope_index = readme.index("## 검증 범위")
-        results_index = readme.index("상세 검증 결과")
-        troubleshooting_index = readme.index("추가 트러블슈팅 사례")
-        aws_index = readme.index("AWS Migration Blueprint — 설계 및 정적 검증")
-        workload_index = readme.index("주요 workload 구성")
-        contracts_index = readme.index("설계 계약과 알려진 제약")
-        agent_detail_index = readme.index("Ops Agent 구현 경계와 recorded replay")
-        evolution_index = readme.index("프로젝트 발전 과정")
-        local_index = readme.index("로컬 실행")
-        harness_index = readme.index("## AI 개발 방식 — Codex Harness")
-        assert agent_index < harness_index < skills_index
-        assert scope_index < evolution_index < results_index
-        assert (
-            summary_index
-            < architecture_index
-            < decisions_index
-            < incident_index
-            < agent_index
-            < skills_index
-            < scope_index
-            < results_index
-            < troubleshooting_index
-            < aws_index
-            < workload_index
-            < contracts_index
-            < agent_detail_index
-            < local_index
-        )
-        assert incident_index < readme.index("Signals[Operational Signals]") < skills_index
-        assert readme.count("Windows에서는 Docker Desktop") == 1
+        for path in ("README.md", "README_EN.md"):
+            document = read_text(path)
+            for token in (
+                "222.49", "194.05", "13.38%", "6.49%", "Prune=false",
+                "21/21", "20/20", "OpenStack", "kind", "AWS",
+                "docs/TEST_RESULTS.md", "docs/PROJECT_EVOLUTION.md",
+                "infra/terraform/envs/openstack-demo-lite/VALIDATION.md",
+                "docs/OPS_AGENT_EVALUATION.md", "docs/DEPLOYMENT_STATUS.md",
+            ):
+                assert token in document, (path, token)
 
     def test_korean_and_english_readmes_keep_the_same_claim_boundaries(self):
         readme = read_text("README.md")
@@ -141,7 +81,7 @@ class TestOperationalDocumentation:
             "transactional outbox",
             "Exactly-once",
             "AWS stack has been deployed",
-            "frozen Evidence Bundle",
+            "recorded local experiment",
         ):
             assert token.lower() in readme_en.lower()
 
@@ -161,7 +101,7 @@ class TestOperationalDocumentation:
         assert "inline retry" in architecture
 
         readme = read_text("README.md")
-        assert "API → Kafka → Worker → PostgreSQL" in readme
+        assert "API → Kafka → Worker → Pgpool → PostgreSQL" in readme
         assert "[Architecture](docs/ARCHITECTURE.md)" in readme
 
     def test_operations_docs_include_dlq_and_security_policy(self):
