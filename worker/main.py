@@ -896,7 +896,9 @@ def insert_notification_attempt_batch(cur, payloads: list[dict]) -> set[tuple[in
     return {(int(row["event_id"]), int(row["stream_id"])) for row in targets}
 
 
-def update_request_status(request_id: str, payload: dict) -> None:
+def update_request_status(
+    request_id: str, payload: dict, *, raise_on_error: bool = False
+) -> None:
     with observe_worker_stage("request_status_update"):
         try:
             store_request_status(request_id, payload)
@@ -908,6 +910,8 @@ def update_request_status(request_id: str, payload: dict) -> None:
             return
         except Exception as exc:  # noqa: BLE001
             logging.warning("Failed to store request status in PostgreSQL request_id=%s error=%s", request_id, exc)
+            if raise_on_error:
+                raise
 
 
 def move_to_dlq(job_payload: dict, reason: str) -> None:
@@ -1092,6 +1096,8 @@ def handle_ingress_job(raw: str, *, kafka_key=_KAFKA_KEY_UNSET) -> str:
                     pass
             return "success"
         except IngressAuthorizationError:
+            # A rejection is terminal only after its status is durable. Propagate
+            # write failures so the batch rewinds this record for redelivery.
             update_request_status(
                 request_id,
                 {
@@ -1101,6 +1107,7 @@ def handle_ingress_job(raw: str, *, kafka_key=_KAFKA_KEY_UNSET) -> str:
                     "user_id": job_payload.get("user_id"),
                     "failed_reason": _PUBLIC_INGRESS_AUTHORIZATION_REJECTION,
                 },
+                raise_on_error=True,
             )
             return "rejected"
         except ValueError as exc:
@@ -1113,6 +1120,7 @@ def handle_ingress_job(raw: str, *, kafka_key=_KAFKA_KEY_UNSET) -> str:
                     "user_id": job_payload.get("user_id"),
                     "failed_reason": str(exc),
                 },
+                raise_on_error=True,
             )
             return "rejected"
         except DataError as exc:

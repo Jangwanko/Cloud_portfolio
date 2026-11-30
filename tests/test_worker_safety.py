@@ -150,6 +150,98 @@ def test_worker_batch_commits_each_handled_record_with_its_exact_next_offset():
     assert consumer.seeks == []
 
 
+@pytest.mark.parametrize(
+    ("rejection", "public_reason"),
+    [
+        (
+            worker_main.IngressAuthorizationError("membership_missing"),
+            "Event authorization rejected",
+        ),
+        (ValueError("Request identity conflict"), "Request identity conflict"),
+    ],
+    ids=("authorization", "value_error"),
+)
+def test_ingress_rejection_status_failure_rewinds_then_commits_after_redelivery(
+    monkeypatch,
+    rejection,
+    public_reason,
+):
+    consumer = FakeConsumer()
+    partition = TopicPartition("message-ingress", 3)
+    payload = generic_ingress_payload(request_id="rejected-status-retry")
+    rejected_record = message("message-ingress", 3, 10, payload, key=b"7")
+    records = {
+        partition: [
+            rejected_record,
+            message(
+                "message-ingress",
+                3,
+                11,
+                generic_ingress_payload(request_id="must-not-run"),
+                key=b"7",
+            ),
+        ]
+    }
+    expected_status = {
+        "request_id": "rejected-status-retry",
+        "status": "failed",
+        "room_id": 7,
+        "user_id": 3,
+        "failed_reason": public_reason,
+    }
+    persisted_requests = []
+    status_attempts = []
+    stored = []
+
+    def reject(payload):
+        persisted_requests.append(payload["request_id"])
+        raise rejection
+
+    def store_status(request_id, status):
+        assert consumer.commits == []
+        status_attempts.append((request_id, dict(status)))
+        if len(status_attempts) == 1:
+            raise worker_main.OperationalError("temporary status write failure")
+        stored.append((request_id, dict(status)))
+
+    monkeypatch.setattr(worker_main, "persist_ingress_job", reject)
+    monkeypatch.setattr(worker_main, "store_request_status", store_status)
+    monkeypatch.setattr(worker_main.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        worker_main,
+        "publish_dlq_job",
+        lambda *_args: pytest.fail("rejection status failure must not publish to DLQ"),
+    )
+
+    worker_main._process_worker_batch(
+        consumer,
+        records,
+        worker_main._handle_ingress_record,
+        "ingress",
+        pass_message=True,
+    )
+
+    assert consumer.seeks == [(partition, 10)]
+    assert consumer.commits == []
+    assert persisted_requests == ["rejected-status-retry"]
+    assert status_attempts == [("rejected-status-retry", expected_status)]
+    assert stored == []
+
+    worker_main._process_worker_batch(
+        consumer,
+        {partition: [rejected_record]},
+        worker_main._handle_ingress_record,
+        "ingress",
+        pass_message=True,
+    )
+
+    assert persisted_requests == ["rejected-status-retry"] * 2
+    assert status_attempts == [("rejected-status-retry", expected_status)] * 2
+    assert stored == [("rejected-status-retry", expected_status)]
+    assert consumer.seeks == [(partition, 10)]
+    assert committed_offsets(consumer) == [(partition, 11)]
+
+
 def test_dlq_batch_rewinds_failed_partition_and_commits_only_success(monkeypatch):
     consumer = FakeConsumer()
     partition_0 = TopicPartition("message-ingress-dlq", 0)
@@ -1800,7 +1892,7 @@ def test_ingress_handler_returns_outcomes_and_hides_authorization_detail(monkeyp
     monkeypatch.setattr(
         worker_main,
         "update_request_status",
-        lambda request_id, value: statuses.append((request_id, value)),
+        lambda request_id, value, **_kwargs: statuses.append((request_id, value)),
     )
     assert worker_main.handle_ingress_job(dict(payload)) == "rejected"
     assert statuses == [
@@ -2104,14 +2196,36 @@ def test_request_status_store_skips_owner_and_database_failures(
     assert len(stored_calls) == 1
 
 
-def test_status_owner_conflict_still_allows_terminal_ingress_offset_commit(monkeypatch):
+@pytest.mark.parametrize(
+    ("persistence_error", "expected_reason", "expected_dlq"),
+    [
+        (
+            worker_main.DataError("invalid row"),
+            "invalid_persistence_data:DataError",
+            True,
+        ),
+        (
+            worker_main.IngressAuthorizationError("membership_missing"),
+            "Event authorization rejected",
+            False,
+        ),
+        (ValueError("Request identity conflict"), "Request identity conflict", False),
+    ],
+    ids=("dlq", "authorization", "value_error"),
+)
+def test_status_owner_conflict_still_allows_terminal_ingress_offset_commit(
+    monkeypatch,
+    persistence_error,
+    expected_reason,
+    expected_dlq,
+):
     from portfolio import state_store
 
     dlq = []
     monkeypatch.setattr(
         worker_main,
         "persist_ingress_job",
-        lambda _payload: (_ for _ in ()).throw(worker_main.DataError("invalid row")),
+        lambda _payload: (_ for _ in ()).throw(persistence_error),
     )
     monkeypatch.setattr(
         worker_main,
@@ -2147,7 +2261,59 @@ def test_status_owner_conflict_still_allows_terminal_ingress_offset_commit(monke
         pass_message=True,
     )
 
-    assert dlq[0][1]["failed_reason"] == "invalid_persistence_data:DataError"
+    if expected_dlq:
+        assert len(dlq) == 1
+        assert dlq[0][1]["failed_reason"] == expected_reason
+    else:
+        assert dlq == []
+    assert consumer.seeks == []
+    assert committed_offsets(consumer) == [(partition, 71)]
+
+
+def test_dlq_status_database_failure_does_not_rewind_or_republish(monkeypatch):
+    consumer = FakeConsumer()
+    partition = TopicPartition("message-ingress", 7)
+    published = []
+    status_attempts = []
+
+    def fail_persistence(_payload):
+        raise worker_main.DataError("invalid row")
+
+    def fail_status(request_id, status):
+        assert len(published) == 1
+        status_attempts.append((request_id, dict(status)))
+        raise worker_main.OperationalError("temporary status write failure")
+
+    monkeypatch.setattr(worker_main, "persist_ingress_job", fail_persistence)
+    monkeypatch.setattr(worker_main, "store_request_status", fail_status)
+    monkeypatch.setattr(
+        worker_main,
+        "publish_dlq_job",
+        lambda key, payload: published.append((key, dict(payload))),
+    )
+
+    worker_main._process_worker_batch(
+        consumer,
+        {
+            partition: [
+                message(
+                    "message-ingress",
+                    7,
+                    70,
+                    generic_ingress_payload(request_id="dlq-status-unavailable"),
+                    key=b"7",
+                )
+            ]
+        },
+        worker_main._handle_ingress_record,
+        "ingress",
+        pass_message=True,
+    )
+
+    assert len(published) == 1
+    assert published[0][1]["failed_reason"] == "invalid_persistence_data:DataError"
+    assert status_attempts[0][0] == "dlq-status-unavailable"
+    assert status_attempts[0][1]["status"] == "failed_dlq"
     assert consumer.seeks == []
     assert committed_offsets(consumer) == [(partition, 71)]
 
@@ -2199,7 +2365,7 @@ def test_existing_request_identity_conflict_rolls_back_and_terminally_commits(
     monkeypatch.setattr(
         worker_main,
         "update_request_status",
-        lambda request_id, payload: statuses.append((request_id, dict(payload))),
+        lambda request_id, payload, **_kwargs: statuses.append((request_id, dict(payload))),
     )
     consumer = FakeConsumer()
     partition = TopicPartition("message-ingress", 7)
