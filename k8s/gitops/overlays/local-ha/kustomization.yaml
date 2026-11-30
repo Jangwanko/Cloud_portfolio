@@ -5,7 +5,7 @@ resources:
 images:
   - name: messaging-portfolio
     newName: ghcr.io/jangwanko/cloud_portfolio
-    newTag: b40cef5df73f
+    newTag: 499a3d8262ae
 patches:
   - target:
       group: apps
