@@ -2,7 +2,7 @@
 
 Can the API keep accepting events when PostgreSQL stops accepting writes? Once the API has completed startup, it returns `202 Accepted` after Kafka acknowledges the event. The Worker reads events in partition order and commits the Kafka offset after a successful database write.
 
-[Korean](README.md) · [English](README_EN.md) · [Public demo](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs)
+[Korean](README.md) · [English](README_EN.md) · [Public demo](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs) · [Ops Agent](#investigating-incidents-with-ops-agent)
 
 The lightweight demo shows event intake and persistence. Its incident investigation screen replays a recorded local experiment. [Deployment observations](docs/DEPLOYMENT_STATUS.md)
 
@@ -40,9 +40,24 @@ Pruning the namespace removed PostgreSQL, Pgpool and their persistent volume cla
 
 Terraform removed and recreated 11 resources to rebuild the lightweight service from an empty state. Resizing the existing VM from 2 to 3 vCPUs restarted the service. After recovery, the original request ID returned the same event data, a new request was accepted, stored and retrieved, and the final Terraform plan showed zero changes. [OpenStack validation record](infra/terraform/envs/openstack-demo-lite/VALIDATION.md)
 
-## Incident investigation and validation scope
+## Investigating incidents with Ops Agent
+
+Ops Agent works from a snapshot of incident evidence. Code evaluates the observations and verifies recovery. The model compares those observations with runbooks and suggests likely causes and follow-up checks for operator review.
+
+```mermaid
+flowchart TD
+    A[Incident evidence] --> B[Code observations]
+    B --> D[Model investigation]
+    C[Runbooks] --> D
+    D --> E[Operator review]
+    B --> F[Recovery checks]
+    E --> G[Incident record]
+    F --> G
+```
 
 Two local drills exercised a PostgreSQL row lock and a Worker startup failure. The Ops Agent cited the blocking session in the first case and the startup error log in the second. After rollback, code verified that 21/21 and 20/20 events had been persisted, respectively. The model withheld recovery proposals in both cases. [November 3 incident evaluation](docs/OPS_AGENT_EVALUATION.md) · [Development workflow and Codex's role](docs/AI_ENGINEERING_WORKFLOW.md)
+
+## Validation scope by environment
 
 | Environment | Verified scope |
 | --- | --- |

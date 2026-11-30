@@ -2,7 +2,7 @@
 
 PostgreSQL 쓰기가 멈추면 API도 요청을 거절해야 할까? 이 프로젝트에서는 요청 수락과 DB 저장을 분리했습니다. 이미 기동한 API는 이벤트를 Kafka에 기록한 뒤 `202 Accepted`를 반환합니다. Worker는 같은 스트림의 이벤트를 파티션에 기록된 순서대로 읽고, 정상 처리한 이벤트를 PostgreSQL에 저장한 뒤 Kafka offset을 커밋합니다.
 
-[한국어](README.md) · [English](README_EN.md) · [공개 경량 데모](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs)
+[한국어](README.md) · [English](README_EN.md) · [공개 경량 데모](https://vm118.js-banjiha.cloud/demo/order-dashboard.html) · [Grafana](https://vm118.js-banjiha.cloud/grafana/d/messaging-portfolio-overview/reliable-event-processing-operations-overview?orgId=1&refresh=5s) · [Swagger](https://vm118.js-banjiha.cloud/docs) · [Ops Agent](#ops-agent로-장애-원인-조사)
 
 공개 데모에서는 이벤트 수락과 저장을 살펴볼 수 있습니다. 장애 조사 화면은 로컬 실험 기록을 재생합니다. [배포 환경과 관측 시점](docs/DEPLOYMENT_STATUS.md)
 
@@ -40,9 +40,24 @@ Argo CD의 prune으로 namespace와 그 안의 PostgreSQL·Pgpool·PVC가 삭제
 
 Terraform으로 리소스 11개를 삭제한 뒤 빈 상태에서 경량 서비스를 다시 구축했습니다. 기존 VM을 2 vCPU에서 3 vCPU로 변경하는 동안 서비스가 재시작됐습니다. 복구 후 변경 전 request ID로 이벤트 내용을 대조하고, 새 요청의 수락·저장·조회와 최종 Terraform plan의 변경 사항 0건을 확인했습니다. [OpenStack 실행 기록](infra/terraform/envs/openstack-demo-lite/VALIDATION.md)
 
-## 장애 조사와 검증 범위
+## Ops Agent로 장애 원인 조사
+
+Ops Agent는 장애 당시 수집한 로그와 지표를 바탕으로 원인을 조사합니다. 코드는 관측값을 판정하고 복구 여부를 확인합니다. 모델은 관측값을 런북과 대조해 운영자가 검토할 원인 후보와 다음 확인 항목을 제시합니다.
+
+```mermaid
+flowchart TD
+    A[장애 증거] --> B[코드 관측]
+    B --> D[모델 조사]
+    C[런북] --> D
+    D --> E[운영자 검토]
+    B --> F[복구 확인]
+    E --> G[사건 기록]
+    F --> G
+```
 
 로컬에서 PostgreSQL 행 잠금과 Worker 기동 실패를 각각 재현했습니다. Ops Agent는 잠금 대기 관계와 기동 오류 로그를 근거로 원인 후보를 제시했습니다. 장애 조건을 해제한 뒤 코드로 각각 21/21건과 20/20건의 저장을 확인했습니다. 두 사례 모두 모델은 복구 제안을 보류했습니다. [11월 3일 장애 조사 기록](docs/OPS_AGENT_EVALUATION.md) · [개발 과정과 Codex의 역할](docs/AI_ENGINEERING_WORKFLOW.md)
+
+## 환경별 검증 범위
 
 | 환경 | 확인한 범위 |
 | --- | --- |
