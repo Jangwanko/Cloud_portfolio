@@ -6,6 +6,21 @@ Can the API keep accepting events when PostgreSQL stops accepting writes? Once t
 
 The lightweight demo shows event intake and persistence. Its incident investigation screen replays a recorded local experiment. [Deployment observations](docs/DEPLOYMENT_STATUS.md)
 
+## Accepting requests during a database outage
+
+`API → Kafka → Worker → Pgpool → PostgreSQL`
+
+- **Acceptance.** The API responds after Kafka acknowledges the append. Final persistence may be delayed and status reads can fail while the database is down. New API Pods need the database to complete schema startup.
+- **Persistence.** The Worker writes the event, request status and notification outbox entry in one transaction. Events with the same `stream_id` use the same Kafka key. The same-stream ordering experiment checked 100 events, with none missing or duplicated.
+
+[Full architecture and notification path](docs/ARCHITECTURE.md) · [Why the project moved from Redis to Kafka](docs/PROJECT_EVOLUTION.md) · [GitOps release ordering](docs/GITOPS.md)
+
+## What happens if the Worker exits just after a database commit?
+
+In an isolated Kafka and PostgreSQL experiment, we stopped the Worker after it stored event A and before it committed the Kafka offset. On restart, the same consumer group received A again at partition 1, offset 0. The database still held one event and one outbox row for A, but the API reported a `persisted_at` timestamp about ten seconds later than the original.
+
+We changed the status update to preserve the first timestamp when the same event is processed again. In the repeat run, A’s status JSON stayed identical across redelivery. A and B were stored in order, with one event, one status row and one outbox row per request. After processing B at offset 1, the group committed offset 2. This experiment covered a single Worker restart. [Compare the two runs](docs/TEST_RESULTS.md#core-offset-recovery)
+
 ## How much faster can more Workers clear a backlog?
 
 A Worker waiting on the database can use little CPU even as events accumulate. The API uses a CPU-based HPA, while KEDA scales Workers using Kafka consumer lag. The local comparison used 64 streams and three runs per configuration.
@@ -16,16 +31,6 @@ A Worker waiting on the database can use little CPU even as events accumulate. T
 | Backlog throughput | 121.42 events/s | 137.67 events/s | 13.38% higher |
 
 The backlog cleared 28.44 seconds sooner on average. API p95 latency rose by 6.49% in the same comparison. Scaling helped the system catch up after a burst, with a measurable cost to request latency. [Experiment conditions and results](docs/TEST_RESULTS.md)
-
-## Accepting requests during a database outage
-
-`API → Kafka → Worker → Pgpool → PostgreSQL`
-
-- **Acceptance.** The API responds after Kafka acknowledges the append. Final persistence may be delayed and status reads can fail while the database is down. New API Pods need the database to complete schema startup.
-- **Persistence.** The Worker writes the event, request status and notification outbox entry in one transaction. Events with the same `stream_id` use the same Kafka key. The same-stream ordering experiment checked 100 events, with none missing or duplicated.
-- **Recovery boundary.** We stopped the Worker just after A’s database commit and before its Kafka offset commit. Restarting one Worker in the same consumer group redelivered A at the same partition and offset. A retained its original `persisted_at`. A and B were stored in order, with one event, one status row and one outbox row per request. [Experiment results](docs/TEST_RESULTS.md#core-offset-recovery)
-
-[Full architecture and notification path](docs/ARCHITECTURE.md) · [Why the project moved from Redis to Kafka](docs/PROJECT_EVOLUTION.md) · [GitOps release ordering](docs/GITOPS.md)
 
 ## When Argo CD pruned the database namespace
 

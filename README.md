@@ -6,6 +6,21 @@ PostgreSQL 쓰기가 멈추면 API도 요청을 거절해야 할까? 이 프로�
 
 공개 데모에서는 이벤트 수락과 저장을 살펴볼 수 있습니다. 장애 조사 화면은 로컬 실험 기록을 재생합니다. [배포 환경과 관측 시점](docs/DEPLOYMENT_STATUS.md)
 
+## DB 장애 중에도 요청을 받는 구조
+
+`API → Kafka → Worker → Pgpool → PostgreSQL`
+
+- **수락 시점** — Kafka 기록이 성공하면 API가 응답합니다. DB가 중단된 동안에는 최종 저장과 상태 조회가 지연될 수 있습니다. 새 API Pod는 DB 스키마 초기화를 마쳐야 요청을 받습니다.
+- **저장 시점** — Worker는 이벤트, 요청 상태, 알림 발행 예정 기록(outbox)을 한 트랜잭션에 저장합니다. 같은 `stream_id`를 Kafka key로 사용합니다. 같은 스트림의 순서 실험에서 100건을 점검했고 누락·중복은 0건이었습니다.
+
+[전체 아키텍처와 알림 경로](docs/ARCHITECTURE.md) · [Redis에서 Kafka로 전환한 이유](docs/PROJECT_EVOLUTION.md) · [배포 순서와 GitOps](docs/GITOPS.md)
+
+## DB 저장 직후 Worker가 종료되면 어떻게 될까?
+
+Kafka와 PostgreSQL을 띄운 격리 환경에서 첫 이벤트 A를 DB에 저장한 직후, Kafka offset을 커밋하기 전에 Worker를 종료했습니다. 같은 consumer group에서 Worker를 재시작하자 A가 파티션 1의 offset 0으로 다시 전달됐습니다. A의 이벤트와 outbox는 각각 한 건이었지만, API가 반환한 최초 저장 시각 `persisted_at`은 원래 값보다 약 10초 늦어졌습니다.
+
+같은 이벤트를 다시 처리할 때 최초 시각을 보존하도록 상태 갱신 코드를 수정했습니다. 같은 조건으로 재실험하자 A의 상태 JSON은 재전달 전후에 일치했습니다. A와 B는 순서대로 저장됐고 요청별 event·status·outbox는 각각 1행이었습니다. Worker가 B(offset 1)까지 처리한 뒤 그룹이 커밋한 offset은 2였습니다. 검증 범위는 단일 Worker 재시작입니다. [최초 실패와 수정 후 결과 비교](docs/TEST_RESULTS.md#core-offset-recovery)
+
 ## Worker를 늘리면 밀린 이벤트가 얼마나 빨리 처리될까?
 
 Worker가 DB 응답을 기다리는 동안에는 CPU 사용률이 낮아도 이벤트가 밀릴 수 있습니다. API에는 CPU 기반 HPA를 적용하고, Worker에는 Kafka consumer lag를 기준으로 동작하는 KEDA를 적용했습니다. 로컬 환경에서 64개 스트림에 부하를 주고 두 구성을 각각 3회 비교했습니다.
@@ -16,16 +31,6 @@ Worker가 DB 응답을 기다리는 동안에는 CPU 사용률이 낮아도 이�
 | backlog 처리율 | 121.42건/초 | 137.67건/초 | 13.38% 증가 |
 
 밀린 이벤트를 평균 28.44초 빨리 처리했지만 API 응답 시간 p95는 6.49% 늘었습니다. 이 실험에서 확장의 이득은 backlog가 쌓인 뒤의 복구 시간에 있었습니다. [실험 조건과 결과](docs/TEST_RESULTS.md)
-
-## DB 장애 중에도 요청을 받는 구조
-
-`API → Kafka → Worker → Pgpool → PostgreSQL`
-
-- **수락 시점** — Kafka 기록이 성공하면 API가 응답합니다. DB가 중단된 동안에는 최종 저장과 상태 조회가 지연될 수 있습니다. 새 API Pod는 DB 스키마 초기화를 마쳐야 요청을 받습니다.
-- **저장 시점** — Worker는 이벤트, 요청 상태, 알림 발행 예정 기록(outbox)을 한 트랜잭션에 저장합니다. 같은 `stream_id`를 Kafka key로 사용합니다. 같은 스트림의 순서 실험에서 100건을 점검했고 누락·중복은 0건이었습니다.
-- **복구 경계** — A의 DB commit 직후, Kafka offset commit 전에 Worker를 종료했습니다. 같은 consumer group에서 Worker 한 개를 재시작하자 A가 동일한 파티션·offset으로 재전달됐습니다. 최초 `persisted_at`이 보존됐고, A와 B는 순서대로 저장됐으며 요청별 event·status·outbox는 각각 1행이었습니다. [실험 기록](docs/TEST_RESULTS.md#core-offset-recovery)
-
-[전체 아키텍처와 알림 경로](docs/ARCHITECTURE.md) · [Redis에서 Kafka로 전환한 이유](docs/PROJECT_EVOLUTION.md) · [배포 순서와 GitOps](docs/GITOPS.md)
 
 ## Argo CD가 DB namespace를 삭제한 사고
 
